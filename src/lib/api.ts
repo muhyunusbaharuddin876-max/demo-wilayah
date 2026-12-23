@@ -2,9 +2,11 @@ import type {
   ApiMeta,
   ApiTelemetry,
   BoundaryFeature,
+  BoundaryListResult,
   DatasetInfo,
   DatasetRelease,
   ElevationResult,
+  Pagination,
   Poi,
   PoiResult,
   Region,
@@ -109,6 +111,21 @@ export function describeApiError(error: unknown): string {
   if (error.code === "boundary_unavailable") {
     return "Wilayah ini tidak memiliki batas pada rilis dataset ini (boundary_unavailable).";
   }
+  if (
+    error.code === "not_found" ||
+    (error.status === 404 && error.code === "http_404")
+  ) {
+    return `Wilayah atau data tidak ditemukan (not_found). Pesan server: ${error.serverMessage}`;
+  }
+  if (error.code === "response_too_large" || error.status === 413) {
+    return (
+      "Permintaan batas wilayah terlalu besar. Kecilkan jumlah data per halaman atau gunakan detail yang lebih ringan. Pesan server: " +
+      error.serverMessage
+    );
+  }
+  if (error.code === "release_unavailable") {
+    return `Rilis data yang diminta tidak tersedia (release_unavailable). Pesan server: ${error.serverMessage}`;
+  }
   return error.message;
 }
 
@@ -156,6 +173,37 @@ function extractAttribution(
     if (list.length > 0) return list;
   }
   return undefined;
+}
+
+function releaseFromMeta(meta?: ApiMeta): string | undefined {
+  return asString(meta?.release) ?? asString(meta?.versi_data);
+}
+
+function readResultMeta(body: unknown, meta?: ApiMeta) {
+  return {
+    release: releaseFromMeta(meta),
+    attribution: extractAttribution(body, meta) ?? [],
+    disclaimer: asString(meta?.disclaimer),
+  };
+}
+
+function normalizePagination(raw: unknown): Pagination | undefined {
+  if (!isRecord(raw)) return undefined;
+  const page = asNumber(raw.page);
+  const limit = asNumber(raw.limit);
+  const total = asNumber(raw.total);
+  if (page === undefined || limit === undefined || total === undefined) {
+    return undefined;
+  }
+  const withoutBoundary = asNumber(raw.without_boundary);
+  return {
+    ...raw,
+    page: Math.trunc(page),
+    limit: Math.trunc(limit),
+    total: Math.trunc(total),
+    without_boundary:
+      withoutBoundary === undefined ? undefined : Math.trunc(withoutBoundary),
+  };
 }
 
 function buildTelemetry(
@@ -415,13 +463,11 @@ function normalizeRegion(raw: unknown): Region | null {
 
 export interface RegionListResult {
   items: Region[];
-  pagination?: {
-    page: number;
-    limit: number;
-    total: number;
-    [key: string]: unknown;
-  };
+  pagination?: Pagination;
   meta?: ApiMeta;
+  release?: string;
+  attribution?: string[];
+  disclaimer?: string;
 }
 
 export async function fetchRegions(
@@ -430,16 +476,18 @@ export async function fetchRegions(
     parent?: string;
     page?: number;
     limit?: number;
+    release?: string;
   },
   signal?: AbortSignal,
 ): Promise<RegionListResult> {
-  const { body } = await request(
+  const { body, meta } = await request(
     "/regions",
     {
       level: params.level,
       parent: params.parent,
       page: params.page,
       limit: params.limit ?? 100,
+      release: params.release,
     },
     signal,
   );
@@ -448,13 +496,18 @@ export async function fetchRegions(
   const items = rawItems
     .map(normalizeRegion)
     .filter((region): region is Region => region !== null);
-  const pagination =
-    isRecord(body) && isRecord(body.pagination)
-      ? (body.pagination as RegionListResult["pagination"])
-      : undefined;
-  const meta =
-    isRecord(body) && isRecord(body.meta) ? (body.meta as ApiMeta) : undefined;
-  return { items, pagination, meta };
+  const pagination = normalizePagination(
+    isRecord(body) ? body.pagination : undefined,
+  );
+  const details = readResultMeta(body, meta);
+  return {
+    items,
+    pagination,
+    meta,
+    release: details.release,
+    attribution: details.attribution,
+    disclaimer: details.disclaimer,
+  };
 }
 
 export async function searchRegions(
@@ -462,10 +515,11 @@ export async function searchRegions(
   level: RegionLevel | undefined,
   limit: number,
   signal?: AbortSignal,
+  release?: string,
 ): Promise<RegionListResult> {
-  const { body } = await request(
+  const { body, meta } = await request(
     "/search",
-    { q: query.trim(), level, limit },
+    { q: query.trim(), level, limit, release },
     signal,
   );
   const rawData = isRecord(body) ? body.data : undefined;
@@ -473,38 +527,47 @@ export async function searchRegions(
   const items = rawItems
     .map(normalizeRegion)
     .filter((region): region is Region => region !== null);
-  const meta =
-    isRecord(body) && isRecord(body.meta) ? (body.meta as ApiMeta) : undefined;
-  return { items, meta };
+  const details = readResultMeta(body, meta);
+  return {
+    items,
+    meta,
+    release: details.release,
+    attribution: details.attribution,
+    disclaimer: details.disclaimer,
+  };
 }
 
-export async function fetchBoundary(code: string, signal?: AbortSignal) {
-  const { body } = await request(
+function toBoundaryFeature(raw: unknown): BoundaryFeature | null {
+  if (!isRecord(raw)) return null;
+  if (raw.type !== "Feature") return null;
+  if (!isRecord(raw.geometry)) return null;
+  return raw as unknown as BoundaryFeature;
+}
+
+export async function fetchBoundary(
+  code: string,
+  signal?: AbortSignal,
+  release?: string,
+) {
+  const { body, meta } = await request(
     `/regions/${encodeURIComponent(code)}/boundary`,
-    { detail: "full" },
+    { detail: "full", release },
     signal,
   );
   const data = isRecord(body) ? body.data : undefined;
   let feature: BoundaryFeature | null = null;
 
   if (isRecord(data)) {
-    if (
-      data.type === "FeatureCollection" &&
-      Array.isArray(data.features) &&
-      isRecord(data.features[0])
-    ) {
-      const first = data.features[0];
-      if (first.type === "Feature" && isRecord(first.geometry)) {
-        feature = first as unknown as BoundaryFeature;
-      }
-    } else if (data.type === "Feature" && isRecord(data.geometry)) {
-      feature = data as unknown as BoundaryFeature;
+    if (data.type === "FeatureCollection" && Array.isArray(data.features)) {
+      feature = toBoundaryFeature(data.features[0]);
+    } else if (data.type === "Feature") {
+      feature = toBoundaryFeature(data);
     } else if (isRecord(data.geometry)) {
-      feature = {
+      feature = toBoundaryFeature({
         type: "Feature",
         properties: isRecord(data.properties) ? data.properties : { code },
         geometry: data.geometry,
-      } as unknown as BoundaryFeature;
+      });
     }
   }
 
@@ -512,9 +575,54 @@ export async function fetchBoundary(code: string, signal?: AbortSignal) {
     throw new ApiError({
       code: "boundary_unavailable",
       message: "Wilayah ini tidak memiliki geometri batas pada respons API.",
+      body,
     });
   }
-  return { feature };
+  const details = readResultMeta(body, meta);
+  return { feature, meta, ...details };
+}
+
+export interface BoundariesParams {
+  parent?: string;
+  level?: RegionLevel;
+  page?: number;
+  limit?: number;
+  detail?: "full" | "simplified";
+  release?: string;
+}
+
+export async function fetchBoundaries(
+  params: BoundariesParams,
+  signal?: AbortSignal,
+): Promise<BoundaryListResult> {
+  const { body, meta } = await request(
+    "/boundaries",
+    {
+      parent: params.parent,
+      level: params.level,
+      page: params.page ?? 1,
+      limit: params.limit ?? 5,
+      detail: params.detail ?? "full",
+      release: params.release,
+    },
+    signal,
+  );
+  const data = isRecord(body) ? body.data : undefined;
+  const rawFeatures =
+    isRecord(data) && Array.isArray(data.features) ? data.features : [];
+  const features = rawFeatures
+    .map(toBoundaryFeature)
+    .filter((feature): feature is BoundaryFeature => feature !== null);
+  const pagination = normalizePagination(
+    isRecord(body) ? body.pagination : undefined,
+  );
+  const details = readResultMeta(body, meta);
+  return {
+    features,
+    pagination,
+    meta,
+    ...details,
+  };
 }
 
 function toRef(raw: unknown): RegionRef | null {
@@ -522,23 +630,53 @@ function toRef(raw: unknown): RegionRef | null {
   const kode = asString(raw.kode) ?? asString(raw.code);
   const nama = asString(raw.nama) ?? asString(raw.name);
   if (!kode || !nama) return null;
-  return { kode, nama, tipe: asString(raw.tipe) ?? asString(raw.type) };
+  const level =
+    raw.level !== undefined || raw.type !== undefined
+      ? normalizeLevel(raw.level, raw.type)
+      : undefined;
+  return {
+    kode,
+    nama,
+    tipe: asString(raw.tipe) ?? asString(raw.type),
+    level,
+    parentCode: asString(raw.parent_code) ?? asString(raw.parent) ?? null,
+    bpsCode: asString(raw.bps_code) ?? null,
+    hasBoundary:
+      typeof raw.has_boundary === "boolean" ? raw.has_boundary : undefined,
+    quality: isRecord(raw.quality)
+      ? (raw.quality as RegionRef["quality"])
+      : undefined,
+  };
+}
+
+function regionToRef(region: Region): RegionRef {
+  return {
+    kode: region.code,
+    nama: region.name,
+    tipe: region.type,
+    level: region.level,
+    parentCode: region.parentCode,
+    bpsCode: region.bpsCode ?? null,
+    hasBoundary: region.hasBoundary,
+    quality: region.quality,
+  };
 }
 
 export async function fetchReverse(
   lat: number,
   lng: number,
   signal?: AbortSignal,
+  release?: string,
 ): Promise<ReverseResult> {
   try {
     const { body, meta } = await request(
       "/locate",
-      { lat: lat.toFixed(6), lon: lng.toFixed(6) },
+      { lat: lat.toFixed(6), lon: lng.toFixed(6), release },
       signal,
     );
+    const details = readResultMeta(body, meta);
     const data = isRecord(body) ? body.data : null;
-    const versiData =
-      asString(meta?.versi_data) ?? asString(meta?.release) ?? undefined;
+    const versiData = details.release;
 
     if (!data) {
       return {
@@ -546,11 +684,15 @@ export async function fetchReverse(
         kabupaten: null,
         kecamatan: null,
         desa: null,
+        hierarchy: [],
         outside: true,
         reason:
           asString(meta?.alasan) ??
           "Titik berada di luar cakupan data atau di laut.",
         versiData,
+        release: details.release,
+        attribution: details.attribution,
+        disclaimer: details.disclaimer,
       };
     }
 
@@ -560,9 +702,13 @@ export async function fetchReverse(
         kabupaten: null,
         kecamatan: null,
         desa: null,
+        hierarchy: [],
         outside: true,
         reason: "Respons lokasi tidak dikenali.",
         versiData,
+        release: details.release,
+        attribution: details.attribution,
+        disclaimer: details.disclaimer,
       };
     }
 
@@ -572,68 +718,82 @@ export async function fetchReverse(
       "kabupaten" in locateData ||
       "kecamatan" in locateData
     ) {
+      const provinsi = toRef(locateData.provinsi);
+      const kabupaten = toRef(locateData.kabupaten);
+      const kecamatan = toRef(locateData.kecamatan);
+      const desa = toRef(locateData.desa);
+      const hierarchy = [provinsi, kabupaten, kecamatan, desa]
+        .filter((item): item is RegionRef => item !== null)
+        .sort((a, b) => (a.level ?? 0) - (b.level ?? 0));
       return {
-        provinsi: toRef(locateData.provinsi),
-        kabupaten: toRef(locateData.kabupaten),
-        kecamatan: toRef(locateData.kecamatan),
-        desa: toRef(locateData.desa),
+        provinsi,
+        kabupaten,
+        kecamatan,
+        desa,
+        hierarchy,
         matchedLevel:
           asNumber(locateData.level_tercapai) ?? asNumber(meta?.level_tercapai),
+        boundaryStatus: asString(locateData.boundary_status),
         versiData,
+        release: details.release,
+        attribution: details.attribution,
+        disclaimer: details.disclaimer,
       };
     }
 
     const hierarchyRaw = locateData.hierarchy;
-    const hierarchy = Array.isArray(hierarchyRaw) ? hierarchyRaw : [];
+    const hierarchyItems = Array.isArray(hierarchyRaw) ? hierarchyRaw : [];
     let provinsi: RegionRef | null = null;
     let kabupaten: RegionRef | null = null;
     let kecamatan: RegionRef | null = null;
     let desa: RegionRef | null = null;
-    for (const raw of hierarchy) {
+    const hierarchy: RegionRef[] = [];
+    for (const raw of hierarchyItems) {
       const region = normalizeRegion(raw);
       if (!region) continue;
-      const ref: RegionRef = {
-        kode: region.code,
-        nama: region.name,
-        tipe: region.type,
-      };
+      const ref = regionToRef(region);
+      hierarchy.push(ref);
       if (region.level === 1) provinsi = ref;
       else if (region.level === 2) kabupaten = ref;
       else if (region.level === 3) kecamatan = ref;
       else if (region.level === 4) desa = ref;
     }
+    hierarchy.sort((a, b) => (a.level ?? 0) - (b.level ?? 0));
 
     return {
       provinsi,
       kabupaten,
       kecamatan,
       desa,
-      matchedLevel: asNumber(locateData.matched_level),
+      hierarchy,
+      matchedLevel:
+        asNumber(locateData.matched_level) ?? asNumber(meta?.level_tercapai),
       boundaryStatus: asString(locateData.boundary_status),
       versiData,
+      release: details.release,
+      attribution: details.attribution,
+      disclaimer: details.disclaimer,
     };
   } catch (error) {
     if (isAbortError(error)) throw error;
-    if (
-      error instanceof ApiError &&
-      (error.code === "outside_coverage" ||
-        (error.status === 404 && error.code === "not_found"))
-    ) {
-      const meta =
-        isRecord(error.body) && isRecord(error.body.meta)
-          ? (error.body.meta as ApiMeta)
-          : {};
+    if (error instanceof ApiError && error.code === "outside_coverage") {
+      const root = isRecord(error.body) ? error.body : {};
+      const meta = isRecord(root.meta) ? (root.meta as ApiMeta) : undefined;
+      const details = readResultMeta(error.body, meta);
       return {
         provinsi: null,
         kabupaten: null,
         kecamatan: null,
         desa: null,
+        hierarchy: [],
         outside: true,
         reason:
           error.serverMessage ||
           "Titik berada di luar cakupan data atau di laut.",
-        versiData:
-          asString(meta.release) ?? asString(meta.versi_data) ?? undefined,
+        versiData: details.release,
+        release: details.release,
+        attribution: details.attribution,
+        disclaimer: details.disclaimer,
       };
     }
     throw error;
@@ -882,25 +1042,8 @@ function strOrUndef(value: unknown): string | undefined {
 export async function fetchDatasets(
   signal?: AbortSignal,
 ): Promise<DatasetInfo> {
-  let body: unknown = null;
-  let meta: ApiMeta | undefined;
-  let sourceEndpoint = "/releases";
-
-  try {
-    const result = await request("/releases", undefined, signal);
-    body = result.body;
-    meta = result.meta;
-  } catch (error) {
-    if (isAbortError(error)) throw error;
-    if (error instanceof ApiError && error.status === 404) {
-      sourceEndpoint = "/meta/datasets";
-      const result = await request("/meta/datasets", undefined, signal);
-      body = result.body;
-      meta = result.meta;
-    } else {
-      throw error;
-    }
-  }
+  const { body, meta } = await request("/releases", undefined, signal);
+  const details = readResultMeta(body, meta);
 
   const rawData = isRecord(body) ? body.data : undefined;
   const rawItems: unknown[] = Array.isArray(rawData)
@@ -927,12 +1070,11 @@ export async function fetchDatasets(
       ),
     }));
 
-  const attribution = extractAttribution(body, meta) ?? meta?.attribution ?? [];
   return {
     current: releases[0] ?? null,
     releases,
-    attribution,
-    disclaimer: meta?.disclaimer,
-    sourceEndpoint,
+    attribution: details.attribution,
+    disclaimer: details.disclaimer,
+    sourceEndpoint: "/releases",
   };
 }

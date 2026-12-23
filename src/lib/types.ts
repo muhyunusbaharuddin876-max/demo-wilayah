@@ -2,8 +2,10 @@ import type { Feature, GeoJsonObject } from "geojson";
 
 export type RegionLevel = 0 | 1 | 2 | 3 | 4;
 
+export type BoundaryStatus = "final" | "indicative";
+
 export interface RegionQuality {
-  boundary_status?: string;
+  boundary_status?: BoundaryStatus | string;
   source?: string;
   source_date?: string;
   [key: string]: unknown;
@@ -26,6 +28,11 @@ export interface RegionRef {
   kode: string;
   nama: string;
   tipe?: string;
+  level?: RegionLevel;
+  parentCode?: string | null;
+  bpsCode?: string | null;
+  hasBoundary?: boolean;
+  quality?: RegionQuality;
 }
 
 export interface ReverseResult {
@@ -33,8 +40,12 @@ export interface ReverseResult {
   kabupaten: RegionRef | null;
   kecamatan: RegionRef | null;
   desa: RegionRef | null;
+  hierarchy: RegionRef[];
   matchedLevel?: number;
   boundaryStatus?: string;
+  release?: string;
+  attribution?: string[];
+  disclaimer?: string;
   versiData?: string;
   outside?: boolean;
   reason?: string;
@@ -108,5 +119,22 @@ export type SimulatedFailure = "401" | "429";
 export type BoundaryFeature = Feature & {
   geometry: NonNullable<Feature["geometry"]>;
 };
+
+export interface Pagination {
+  page: number;
+  limit: number;
+  total: number;
+  without_boundary?: number;
+  [key: string]: unknown;
+}
+
+export interface BoundaryListResult {
+  features: BoundaryFeature[];
+  pagination?: Pagination;
+  meta?: ApiMeta;
+  release?: string;
+  attribution: string[];
+  disclaimer?: string;
+}
 
 export type LeafletGeoJson = GeoJsonObject;
