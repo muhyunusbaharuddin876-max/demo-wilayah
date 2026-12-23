@@ -160,30 +160,6 @@ Batas API: 30 request per menit dan 5.000 request per bulan. Sandbox tidak selal
 
 Atribusi dan disclaimer dari `meta.attribution` dan `meta.disclaimer` ditampilkan di peta (pojok kiri bawah) dan di panel hasil. Data kode dan nama wilayah berasal dari `cahyadsn/wilayah`, polygon dari `cahyadsn/wilayah_boundaries` (keduanya MIT). Polygon bersifat indikatif, bukan acuan hukum resmi.
 
-## Tangkapan layar
-
-Tangkapan layar disimpan di folder `docs/screenshots/`:
-
-```md
-![Klik peta dan hierarki wilayah](docs/screenshots/locate.png)
-![Pencarian dan batas wilayah](docs/screenshots/search-boundary.png)
-![Pesan titik di luar cakupan](docs/screenshots/outside-coverage.png)
-![Batas anak wilayah dan pagination](docs/screenshots/child-boundaries.png)
-```
-
-## Struktur folder
-
-```text
-src/
-  App.tsx                  panel kiri, pencarian, dropdown, status, error
-  components/MapView.tsx   peta Leaflet, klik, boundary, zoom, atribusi
-  lib/api.ts               pemanggil API, parsing response, pesan error
-  lib/types.ts             tipe data response
-vite.config.ts             proxy /api ke Geo API + header X-API-Key
-.env.example               contoh konfigurasi environment
-README.md                  panduan ini
-```
-
 ## Jawaban untuk pertanyaan pemahaman
 
 ### 1. Apa perbedaan `/locate`, `/search`, dan `/regions`?
