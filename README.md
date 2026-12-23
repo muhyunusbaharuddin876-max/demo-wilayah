@@ -160,6 +160,36 @@ Batas API: 30 request per menit dan 5.000 request per bulan. Sandbox tidak selal
 
 Atribusi dan disclaimer dari `meta.attribution` dan `meta.disclaimer` ditampilkan di peta (pojok kiri bawah) dan di panel hasil. Data kode dan nama wilayah berasal dari `cahyadsn/wilayah`, polygon dari `cahyadsn/wilayah_boundaries` (keduanya MIT). Polygon bersifat indikatif, bukan acuan hukum resmi.
 
+## Tangkapan layar
+
+### 1. Klik peta: hierarki wilayah (`/locate`)
+
+![Klik peta dan hierarki wilayah](docs/screenshots/locate.png)
+
+Klik di Sulawesi Selatan menghasilkan hierarki Indonesia → Sulawesi Selatan → Kabupaten Enrekang → Kecamatan Maiwa → Desa Puncak Harapan, dengan `matched_level: 4`, status batas `indicative`, dan rilis `2027.Q1`. Atribusi dan disclaimer tampil di peta dan panel.
+
+### 2. Pencarian dan batas wilayah
+
+![Pencarian dan batas wilayah](docs/screenshots/search-boundary.png)
+
+Pencarian kata kunci `Sulawesi` mengembalikan daftar wilayah; memilih **Sulawesi Selatan** memanggil `/regions/73/boundary` lalu menggambar polygon dan melakukan zoom ke wilayah tersebut.
+
+### 3. Titik di luar cakupan (`outside_coverage`)
+
+![Pesan titik di luar cakupan](docs/screenshots/outside-coverage.png)
+
+Klik di laut menampilkan pesan `outside_coverage`: titik berada di luar cakupan data rilis yang dipakai. Kode error, penjelasan, dan rilis ditampilkan di panel.
+
+### 4. Batas anak wilayah dan pagination (`/boundaries`)
+
+![Batas anak wilayah halaman 1](docs/screenshots/child-boundaries1.png)
+
+![Batas anak wilayah halaman 2](docs/screenshots/child-boundaries2.png)
+
+![Batas anak wilayah halaman 3](docs/screenshots/child-boundaries3.png)
+
+Memuat batas anak wilayah Provinsi Sulawesi Selatan: `Halaman 1 dari 3`, `Total anak 24`, `Tanpa polygon 0`, rilis `2027.Q1`. Tombol **Sebelumnya** nonaktif di halaman pertama dan **Berikutnya** nonaktif di halaman terakhir. Jumlah halaman dihitung dari `ceil(pagination.total / pagination.limit)`.
+
 ## Jawaban untuk pertanyaan pemahaman
 
 ### 1. Apa perbedaan `/locate`, `/search`, dan `/regions`?
