@@ -1,6 +1,6 @@
 # Demo Wilayah — Peta Interaktif React + Leaflet
 
-Aplikasi contoh untuk memakai **HI Spatial Geo API**. Klik peta untuk melihat titik itu masuk desa, kecamatan, kabupaten/kota, dan provinsi mana. Cari nama wilayah untuk menggambar batasnya di peta.
+Aplikasi contoh untuk memakai API **HI Spatial Geo API**. Klik peta untuk melihat titik itu masuk desa, kecamatan, kabupaten/kota, dan provinsi mana. Cari nama wilayah untuk menggambar batasnya di peta.
 
 Semua permintaan ke API lewat proxy Vite. API key disimpan di `.env` dan tidak pernah dikirim ke browser.
 
@@ -79,18 +79,16 @@ Browser memanggil `/api/...`, lalu proxy Vite meneruskan ke Geo API dengan heade
 | Batas anak-anak wilayah | `GET /v1/boundaries?parent=...&level=...&page=...&limit=...&detail=full&release=...` | Fitur nilai tambah, memakai pagination |
 | Info rilis dan lisensi | `GET /v1/releases` | Mengambil rilis aktif, atribusi, dan disclaimer |
 
-Catatan penting:
+Catatan:
 
-- Kontrak menyediakan parameter `release`. Aplikasi ini memakai rilis aktif dari server dan menampilkan `meta.release`; untuk penyimpanan jangka panjang, sertakan `release` secara eksplisit supaya kode tidak tercampur antar-rilis.
+- `code` hanya unik di dalam satu `release`. Aplikasi membaca `meta.release` dari response dan menampilkannya; untuk penyimpanan jangka panjang, simpan `code` bersama `release`.
 - Cek `has_boundary` dulu. Kalau `false`, jangan minta polygon.
 - `page` dimulai dari 1. Jumlah halaman dihitung dari `pagination.total / pagination.limit`.
 - `/v1/regions` hanya berisi daftar wilayah, bukan polygon. Polygon diambil dari endpoint boundary.
 
 ## Yang bisa dicoba
 
-Data sandbox saat ini memakai rilis **2027.Q1**, berisi data wilayah Indonesia. Peta sudah diarahkan ke Indonesia.
-
-### Tiga titik uji
+Data sandbox saat ini memakai rilis **2027.Q1**, berisi data wilayah Indonesia.
 
 | Titik | Koordinat | Hasil yang diharapkan |
 | --- | --- | --- |
@@ -100,94 +98,15 @@ Data sandbox saat ini memakai rilis **2027.Q1**, berisi data wilayah Indonesia. 
 
 Cara mencoba:
 
-1. Klik peta di sekitar Monas atau Bandung. Panel kiri akan menampilkan hierarki wilayah dan status batasnya.
+1. Klik peta di sekitar Monas atau Bandung. Panel kiri menampilkan hierarki wilayah dan status batasnya.
 2. Klik tombol **Uji titik di luar cakupan / laut** untuk melihat pesan `outside_coverage`.
-3. Untuk wilayah tanpa polygon, cari `adu`, lalu pilih hasil **Kecamatan adu** (`12.04.35`). Aplikasi akan menampilkan catatan bahwa wilayah itu tidak punya polygon dan tidak memanggil endpoint boundary.
-
-### Pencarian dan batas wilayah
-
-Ketik minimal 3 huruf di kotak pencarian, misalnya `Gambir`, `Bandung`, atau `adu`. Saat salah satu hasil dipilih, aplikasi memanggil `/regions/{code}/boundary`, menggambar polygon, dan melakukan zoom ke wilayah tersebut.
-
-Kalau wilayah yang dipilih tidak punya polygon, aplikasi menampilkan pesan yang jelas dan tidak meminta boundary.
-
-### Batas anak wilayah dan pagination
-
-Pilih provinsi, kabupaten/kota, atau kecamatan dari dropdown. Setelah wilayah terpilih, bagian **Batas anak wilayah (/boundaries)** bisa dipakai untuk:
-
-- memuat batas semua anak wilayah,
-- memilih jumlah per halaman (5/10/25/50),
-- berpindah halaman dengan tombol **Sebelumnya** dan **Berikutnya**,
-- melihat total anak, jumlah `without_boundary`, dan rilis data.
-
-### Atribusi dan disclaimer
-
-Atribusi dan disclaimer tampil di peta (pojok kiri bawah) dan juga di panel hasil. Datanya diambil dari `meta.attribution` dan `meta.disclaimer` pada response API.
-
-## Keamanan: mengapa memakai proxy?
-
-Browser tidak boleh memanggil Geo API secara langsung karena:
-
-1. **API key bisa dicuri.** Kalau key ditulis di kode frontend, siapa pun bisa membukanya lewat DevTools atau bundle JavaScript.
-2. **Key terikat kuota.** Key yang bocor bisa dipakai orang lain sampai kuota 30 request/menit dan 5.000 request/bulan habis.
-3. **CORS.** Browser membatasi request lintas origin. Proxy membuat request menjadi same-origin ke `/api`.
-4. **Kontrol terpusat.** Header `X-API-Key`, rotasi key, logging, dan rate limiting dilakukan di server, bukan di browser.
-
-Karena itu:
-
-- Browser hanya memanggil `/api/...`.
-- `vite.config.ts` meneruskan request ke `SANDBOX_BASE_URL` dan menambahkan header `X-API-Key` di sisi server.
-- API key hanya ada di `.env` atau variabel lingkungan.
-- `.env` sudah di-ignore oleh git dan tidak boleh di-commit.
-
-Untuk production, proxy Vite tidak cukup. `npm run preview` hanya untuk pengecekan lokal. Kalau aplikasi dipakai sungguhan, buat backend/proxy sendiri yang menyimpan key dan meneruskan request ke Geo API.
-
-## Penanganan error dan kuota
-
-| Kode error | Arti | Tindakan di aplikasi |
-| --- | --- | --- |
-| `outside_coverage` | Titik berada di luar cakupan data/rilis | Menampilkan pesan bahwa titik di luar cakupan dan meminta pengguna memilih titik lain |
-| `boundary_unavailable` | Wilayah ada, tetapi tidak punya polygon pada rilis itu | Menampilkan catatan “tanpa polygon”; aplikasi juga mengecek `has_boundary` sebelum meminta boundary |
-| `not_found` | Kode/resource tidak ada di rilis tersebut | Menampilkan pesan tidak ditemukan |
-| `invalid_params` | Parameter request tidak valid | Menampilkan pesan dari server |
-| `release_unavailable` | Rilis yang diminta tidak tersedia | Menampilkan pesan rilis tidak tersedia |
-| `response_too_large` | Permintaan boundary terlalu besar | Menyarankan mengecilkan jumlah data per halaman |
-| `rate_limited` / HTTP 429 | Batas permintaan tercapai | Membaca `Retry-After` dan menampilkan saran waktu tunggu |
-
-Batas API:
-
-- 30 request per menit
-- 5.000 request per bulan
-
-Sandbox saat ini tidak selalu mengirim header `X-RateLimit-*`, jadi sisa kuota bisa tampil “tidak tersedia”. Kalau header tersedia, aplikasi menampilkannya. Untuk pengembangan, jangan melakukan request berulang tanpa jeda.
+3. Cari `adu`, lalu pilih hasil **Kecamatan adu** (`12.04.35`) untuk melihat wilayah yang tidak punya polygon. Aplikasi menampilkan catatan dan tidak memanggil endpoint boundary.
+4. Ketik minimal 3 huruf di kotak pencarian (`Gambir`, `Bandung`, `adu`) untuk mencari nama wilayah dan menggambar batasnya.
+5. Pilih provinsi, kabupaten/kota, lalu kecamatan dari dropdown untuk memuat **batas anak wilayah** dengan tombol **Sebelumnya** / **Berikutnya**.
 
 ## Pagination
 
-### `/regions`
-
-Endpoint ini menerima `page` dan `limit`, lalu mengembalikan:
-
-```json
-{
-  "data": [],
-  "pagination": {
-    "page": 1,
-    "limit": 100,
-    "total": 38
-  }
-}
-```
-
-Jumlah halaman dihitung dengan:
-
-```text
-totalHalaman = Math.ceil(pagination.total / pagination.limit)
-```
-
-Dropdown di aplikasi ini memakai `limit` besar karena jumlah provinsi, kabupaten/kota, dan kecamatan per induk relatif kecil. Untuk desa/kelurahan yang jumlahnya puluhan ribu, gunakan `/search` atau pagination.
-
-### `/boundaries`
-
-Endpoint ini mengembalikan `pagination` dengan tambahan `without_boundary`:
+`/regions` dan `/boundaries` memakai pola yang sama (`page`, `limit`, `total`), dengan satu perbedaan di `/boundaries`:
 
 ```json
 {
@@ -200,78 +119,69 @@ Endpoint ini mengembalikan `pagination` dengan tambahan `without_boundary`:
 }
 ```
 
-`total` adalah jumlah fitur yang punya polygon, sedangkan `without_boundary` adalah jumlah anak wilayah yang tidak punya polygon. Perhitungan halaman tetap memakai `total`.
-
-## Data, atribusi, dan disclaimer
-
-Rilis aktif saat ini adalah **2027.Q1**. Data kode dan nama wilayah berasal dari `cahyadsn/wilayah`, sedangkan polygon berasal dari `cahyadsn/wilayah_boundaries` (keduanya MIT). Polygon bersifat indikatif, bukan acuan hukum resmi.
-
-Atribusi dan disclaimer dari API ditampilkan di peta dan di panel hasil. Setiap data wilayah sebaiknya dibaca bersama `meta.release` agar kode tidak tercampur antar-rilis.
-
-Fitur elevasi dan POI di aplikasi ini adalah tambahan demo. Endpoint-nya tidak termasuk kontrak `/openapi.json`, jadi aplikasi langsung memakai data mock lokal tanpa melakukan request ke endpoint tersebut. Fitur wajib tidak bergantung pada dua fitur tambahan ini.
-
-## Struktur folder
+- `total` = jumlah fitur yang punya polygon.
+- `without_boundary` = jumlah anak wilayah yang tidak punya polygon.
+- Perhitungan halaman tetap memakai `total`, bukan `total + without_boundary`.
 
 ```text
-src/
-  App.tsx                  panel kiri, pencarian, dropdown, status, error
-  components/MapView.tsx   peta Leaflet, klik, boundary, zoom, atribusi
-  lib/api.ts               pemanggil API, parsing response, pesan error
-  lib/types.ts             tipe data response
-vite.config.ts             proxy /api ke Geo API + header X-API-Key
-.env.example               contoh konfigurasi environment
-README.md                  panduan ini
+totalHalaman = Math.ceil(pagination.total / pagination.limit)
 ```
 
-## Pertanyaan pemahaman
+Dropdown memakai `limit` besar (100–200) karena jumlah provinsi, kabupaten/kota, dan kecamatan per induk relatif kecil. Untuk desa/kelurahan yang jumlahnya puluhan ribu, gunakan `/search` atau pagination.
 
-### 1. Apa beda `/locate`, `/search`, dan `/regions`?
+## Keamanan: mengapa memakai proxy?
 
-`/locate` dipakai saat kita punya titik dan ingin tahu titik itu berada di wilayah mana. `/search` dipakai saat kita punya nama dan ingin mencari wilayah yang namanya cocok. `/regions` dipakai untuk mengambil daftar wilayah, misalnya untuk mengisi dropdown provinsi, kabupaten/kota, dan kecamatan.
+Browser tidak boleh memanggil Geo API secara langsung karena:
 
-Singkatnya:
+1. **API key bisa dicuri.** Kalau key ditulis di kode frontend, siapa pun bisa membukanya lewat DevTools atau bundle JavaScript.
+2. **Key terikat kuota.** Key yang bocor bisa dipakai orang lain sampai kuota habis.
+3. **CORS.** Proxy membuat request menjadi same-origin ke `/api`.
+4. **Kontrol terpusat.** Header `X-API-Key`, rotasi key, dan logging dilakukan di server.
 
-- `/locate` = dari titik ke wilayah.
-- `/search` = dari nama ke wilayah.
-- `/regions` = daftar wilayah.
+Karena itu browser hanya memanggil `/api/...`, `vite.config.ts` menambahkan `X-API-Key` di sisi server, dan `.env` sudah di-ignore oleh git.
+
+Untuk production, proxy Vite tidak cukup. Buat backend/proxy sendiri yang menyimpan key dan meneruskan request ke Geo API.
+
+## Penanganan error dan kuota
+
+| Kode error | Arti | Tindakan di aplikasi |
+| --- | --- | --- |
+| `outside_coverage` | Titik di luar cakupan data/rilis | Menampilkan pesan agar memilih titik lain |
+| `boundary_unavailable` | Wilayah ada, polygon tidak tersedia | Menampilkan catatan “tanpa polygon” |
+| `not_found` | Kode/resource tidak ada di rilis itu | Menampilkan pesan tidak ditemukan |
+| `invalid_params` | Parameter tidak valid | Menampilkan pesan dari server |
+| `release_unavailable` | Rilis tidak tersedia | Menampilkan pesan rilis tidak tersedia |
+| `response_too_large` | Permintaan boundary terlalu besar | Menyarankan mengecilkan `limit` |
+| `rate_limited` / HTTP 429 | Batas permintaan tercapai | Membaca `Retry-After` dan menampilkan saran waktu tunggu |
+
+Batas API: 30 request per menit dan 5.000 request per bulan. Sandbox tidak selalu mengirim header `X-RateLimit-*`, jadi sisa kuota bisa tampil “tidak tersedia”.
+
+## Atribusi dan disclaimer
+
+Atribusi dan disclaimer dari `meta.attribution` dan `meta.disclaimer` ditampilkan di peta (pojok kiri bawah) dan di panel hasil. Data kode dan nama wilayah berasal dari `cahyadsn/wilayah`, polygon dari `cahyadsn/wilayah_boundaries` (keduanya MIT). Polygon bersifat indikatif, bukan acuan hukum resmi.
+
+
+
+## Jawaban untuk pertanyaan pemahaman
+
+### 1. Apa perbedaan `/locate`, `/search`, dan `/regions`?
+
+Ketiga endpoint tersebut memiliki fungsi yang berbeda:
+
+- `/locate` berfungsi untuk melakukan pencarian terbalik (reverse). Misalnya dalam WebGIS kita mengklik satu titik, maka API akan menjawab titik itu masuk wilayah mana, beserta status indikatif, definitif, atau yang lain.
+- `/search` berfungsi untuk melakukan pencarian berdasarkan nama. Pada kotak pencarian kita memasukkan kata kunci, semisal “selatan”, maka API akan mengembalikan daftar wilayah yang namanya mengandung kata “selatan”, misal Sulawesi Selatan, Sumatra Selatan, dan lain-lain.
+- `/regions` merupakan endpoint yang berisi daftar wilayah. Dengan `parent` kita bisa mengambil wilayah di bawahnya yang masuk di wilayah induk tersebut. Karena jumlahnya bisa bervariasi dan bisa banyak—apalagi untuk level yang lebih kecil, misal level 3—dibuat pagination agar anak-anak wilayah yang jumlahnya terlalu banyak bisa ditampilkan dalam beberapa halaman.
 
 ### 2. Mengapa `code` harus selalu dibaca bersama versi rilis?
 
-Karena `code` hanya unik di dalam satu rilis data. Antar-rilis, kode, nama, dan batas wilayah bisa berubah. Kode yang sama belum tentu merujuk ke wilayah yang sama di rilis lain. Karena itu, simpan dan tampilkan `code` bersama `release`, kirim `release` saat request, dan cocokkan dengan `meta.release` dari response.
+Karena `code` bukan informasi mutlak. `code` yang sama di dua rilis data yang berbeda bisa merujuk pada dua data yang berbeda, sehingga saat menyimpan harus dipastikan menyimpan `code` beserta `release`-nya.
 
 ### 3. Mengapa `/locate` bisa berhenti di `matched_level: 3`?
 
-Karena API hanya bisa memastikan titik itu sampai tingkat kecamatan. Desa/kelurahan mungkin tidak punya polygon pada rilis tersebut, atau titiknya tidak berada di dalam polygon desa mana pun. API tidak menebak desa. `matched_level: 3` bukan error, tetapi informasi bahwa hasil terdalam yang bisa dipastikan adalah kecamatan.
+Karena pada wilayah titik tersebut tidak tersedia data atau informasi mengenai level 4 (desa/kelurahan), sehingga `/locate`—yang memberikan informasi atribut seperti masuk wilayah mana—hanya bisa sampai level 3 atau kecamatan.
 
-### 4. Apa beda `boundary_unavailable`, `outside_coverage`, dan `not_found`?
+### 4. Apa beda error `boundary_unavailable`, `outside_coverage`, dan `not_found`?
 
-- `boundary_unavailable`: wilayahnya ada, tetapi polygon batasnya tidak tersedia pada rilis itu.
-- `outside_coverage`: titik berada di luar cakupan data, misalnya di laut atau di luar wilayah yang dicakup rilis.
-- `not_found`: kode atau wilayah yang diminta tidak ada di rilis tersebut.
-
-Ketiganya bisa memakai HTTP 404. Bedanya dilihat dari `error.code`, bukan dari status HTTP.
-
-## Tangkapan layar
-
-Tambahkan hasil tangkapan layar ke folder `docs/screenshots/`, lalu tampilkan di bagian ini. Contoh nama file:
-
-- `locate.png` — klik peta dan hierarki wilayah
-- `search-boundary.png` — pencarian dan batas wilayah
-- `outside-coverage.png` — pesan titik di luar cakupan
-- `child-boundaries.png` — batas anak wilayah dan pagination
-
-Contoh menampilkannya:
-
-```md
-![Klik peta dan hierarki wilayah](docs/screenshots/locate.png)
-![Pencarian dan batas wilayah](docs/screenshots/search-boundary.png)
-```
-
-## Catatan untuk production
-
-Proxy di Vite hanya untuk pengembangan dan pengecekan lokal. Untuk production:
-
-- simpan API key di server,
-- buat endpoint proxy sendiri,
-- tambahkan rate limiting dan logging,
-- jangan pernah mengirim API key ke browser.
+- `boundary_unavailable` disebabkan oleh titik tersebut berada pada wilayah yang tidak memiliki polygon batas pada rilis data tersebut.
+- `outside_coverage` berarti titik yang diminta berada di luar cakupan geografis dataset/rilis, sehingga API tidak bisa menentukan wilayahnya.
+- `not_found` berarti batas wilayahnya tidak ada, yaitu kode atau resource yang diminta tidak ada di rilis tersebut.
