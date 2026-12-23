@@ -5,6 +5,7 @@ import { MapView } from "./components/MapView";
 import {
   ApiError,
   describeApiError,
+  fetchBoundaries,
   fetchBoundary,
   fetchDatasets,
   fetchElevation,
@@ -24,6 +25,7 @@ import type {
   BoundaryFeature,
   DatasetInfo,
   ElevationResult,
+  Pagination,
   Poi,
   Region,
   RegionLevel,
@@ -38,6 +40,9 @@ interface ListState<T> {
   status: LoadState;
   items: T[];
   error?: string;
+  release?: string;
+  attribution?: string[];
+  disclaimer?: string;
 }
 
 interface SelectTier {
@@ -51,6 +56,22 @@ interface BoundaryState {
   feature: BoundaryFeature | null;
   note?: string;
   error?: string;
+  release?: string;
+  attribution?: string[];
+  disclaimer?: string;
+}
+
+interface ChildBoundariesState {
+  status: LoadState;
+  features: BoundaryFeature[];
+  pagination?: Pagination;
+  release?: string;
+  attribution?: string[];
+  disclaimer?: string;
+  error?: string;
+  page: number;
+  limit: number;
+  parentCode?: string;
 }
 
 interface ReverseState {
@@ -80,8 +101,9 @@ interface DatasetState {
   error?: string;
 }
 
-const INITIAL_CENTER = { lat: 0.5, lng: 1 };
-const OUTSIDE_SAMPLE = { lat: -7.3167, lng: 110.1747 };
+const INITIAL_CENTER = { lat: -2.5489, lng: 118.0149 };
+const OUTSIDE_SAMPLE = { lat: -7.3167, lng: 174.7 };
+const CHILD_PAGE_SIZE = 10;
 
 function LoadingLine({ label }: { label: string }) {
   return (
@@ -151,6 +173,12 @@ function App() {
     status: "idle",
     feature: null,
   });
+  const [childBoundaries, setChildBoundaries] = useState<ChildBoundariesState>({
+    status: "idle",
+    features: [],
+    page: 1,
+    limit: CHILD_PAGE_SIZE,
+  });
 
   const [query, setQuery] = useState("");
   const [searchLevel, setSearchLevel] = useState("");
@@ -179,6 +207,7 @@ function App() {
   });
 
   const boundaryAbortRef = useRef<AbortController | null>(null);
+  const childBoundaryAbortRef = useRef<AbortController | null>(null);
   const reverseAbortRef = useRef<AbortController | null>(null);
   const elevationAbortRef = useRef<AbortController | null>(null);
   const poiAbortRef = useRef<AbortController | null>(null);
@@ -186,6 +215,7 @@ function App() {
   useEffect(() => {
     return () => {
       boundaryAbortRef.current?.abort();
+      childBoundaryAbortRef.current?.abort();
       reverseAbortRef.current?.abort();
       elevationAbortRef.current?.abort();
       poiAbortRef.current?.abort();
@@ -342,7 +372,13 @@ function App() {
           if (controller.signal.aborted) return;
           setSearchState(
             result.items.length > 0
-              ? { status: "success", items: result.items }
+              ? {
+                  status: "success",
+                  items: result.items,
+                  release: result.release,
+                  attribution: result.attribution,
+                  disclaimer: result.disclaimer,
+                }
               : { status: "empty", items: [] },
           );
         })
@@ -363,21 +399,45 @@ function App() {
 
   async function selectRegion(region: Region) {
     boundaryAbortRef.current?.abort();
+    childBoundaryAbortRef.current?.abort();
+    setChildBoundaries({
+      status: "idle",
+      features: [],
+      page: 1,
+      limit: CHILD_PAGE_SIZE,
+    });
+    setSelectedRegion(region);
+
+    // Wajib: jangan meminta polygon bila has_boundary=false.
+    if (region.hasBoundary === false) {
+      setBoundaryState({
+        status: "empty",
+        feature: null,
+        note: `Wilayah "${region.name}" (${region.code}) tercatat has_boundary=false pada rilis ini, jadi /regions/${region.code}/boundary tidak dipanggil.`,
+      });
+      return;
+    }
+
     const controller = new AbortController();
     boundaryAbortRef.current = controller;
-    setSelectedRegion(region);
     setBoundaryState({ status: "loading", feature: null });
     try {
       const result = await fetchBoundary(region.code, controller.signal);
       if (controller.signal.aborted) return;
-      setBoundaryState({ status: "success", feature: result.feature });
+      setBoundaryState({
+        status: "success",
+        feature: result.feature,
+        release: result.release,
+        attribution: result.attribution,
+        disclaimer: result.disclaimer,
+      });
     } catch (error: unknown) {
       if (isAbortError(error) || controller.signal.aborted) return;
       if (error instanceof ApiError && error.code === "boundary_unavailable") {
         setBoundaryState({
           status: "empty",
           feature: null,
-          note: `Wilayah "${region.name}" tidak memiliki batas pada rilis dataset ini.`,
+          note: `Wilayah "${region.name}" tidak memiliki batas pada rilis dataset ini (boundary_unavailable).`,
         });
       } else {
         setBoundaryState({
@@ -386,6 +446,59 @@ function App() {
           error: describeApiError(error),
         });
       }
+    }
+  }
+
+  async function loadChildBoundaries(
+    page: number,
+    limit: number = childBoundaries.limit,
+  ) {
+    const parent = selectedRegion;
+    if (!parent || parent.level >= 4) return;
+    childBoundaryAbortRef.current?.abort();
+    const controller = new AbortController();
+    childBoundaryAbortRef.current = controller;
+    setChildBoundaries((previous) => ({
+      ...previous,
+      status: "loading",
+      error: undefined,
+      page,
+      limit,
+      parentCode: parent.code,
+    }));
+    try {
+      const result = await fetchBoundaries(
+        {
+          parent: parent.code,
+          level: Math.min(parent.level + 1, 4) as RegionLevel,
+          page,
+          limit,
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      setChildBoundaries({
+        status: result.features.length > 0 ? "success" : "empty",
+        features: result.features,
+        pagination: result.pagination,
+        release: result.release,
+        attribution: result.attribution,
+        disclaimer: result.disclaimer,
+        page: result.pagination?.page ?? page,
+        limit: result.pagination?.limit ?? limit,
+        parentCode: parent.code,
+      });
+    } catch (error: unknown) {
+      if (isAbortError(error) || controller.signal.aborted) return;
+      setChildBoundaries((previous) => ({
+        ...previous,
+        status: "error",
+        features: [],
+        error: describeApiError(error),
+        page,
+        limit,
+        parentCode: parent.code,
+      }));
     }
   }
 
@@ -512,7 +625,26 @@ function App() {
           datasetState.info.attribution.length > 0
         ? datasetState.info.attribution
         : [];
+  const fallbackDisclaimer =
+    reverseState.result?.disclaimer ??
+    boundaryState.disclaimer ??
+    telemetry?.disclaimer ??
+    datasetState.info?.disclaimer;
+  const reverseAttribution =
+    reverseState.result?.attribution &&
+    reverseState.result.attribution.length > 0
+      ? reverseState.result.attribution
+      : fallbackAttribution;
+  const reverseHierarchy = reverseState.result?.hierarchy ?? [];
   const selectedQuality = boundaryQuality(boundaryState.feature);
+  const childPagination = childBoundaries.pagination;
+  const childTotalPages = childPagination
+    ? Math.max(
+        1,
+        Math.ceil(childPagination.total / Math.max(1, childPagination.limit)),
+      )
+    : 1;
+  const childPage = childBoundaries.page;
 
   return (
     <div className="app">
@@ -584,7 +716,9 @@ function App() {
           )}
           {query.trim().length === 0 && (
             <p className="hint">
-              Cari nama wilayah. Sandbox memakai data sintetis, coba “Barat”.
+              Cari nama wilayah (min. 3 huruf), misalnya “Jakarta”, “Bandung”,
+              atau “Indonesia”. Hasil tanpa polygon ditandai dan tidak akan
+              memanggil endpoint batas.
             </p>
           )}
           {searchState.status === "loading" && (
@@ -614,12 +748,28 @@ function App() {
                     <span className="result-name">{region.name}</span>
                     <span className="result-meta">
                       {levelLabel(region.level)} · {region.code}
-                      {region.hasBoundary ? "" : " · tanpa batas"}
+                      {region.hasBoundary ? "" : " · tanpa polygon"}
+                      {region.quality?.boundary_status
+                        ? ` · ${region.quality.boundary_status}`
+                        : ""}
                     </span>
                   </button>
                 </li>
               ))}
             </ul>
+          )}
+          {searchState.status === "success" && (
+            <p className="hint">
+              <strong>Rilis:</strong> {searchState.release ?? "—"}
+              {searchState.attribution && searchState.attribution.length > 0
+                ? ` · Atribusi: ${searchState.attribution.join(" · ")}`
+                : ""}
+            </p>
+          )}
+          {searchState.status === "success" && searchState.disclaimer && (
+            <p className="hint">
+              <strong>Disclaimer:</strong> {searchState.disclaimer}
+            </p>
           )}
         </section>
 
@@ -743,19 +893,53 @@ function App() {
             {boundaryState.status === "success" && (
               <>
                 <p className="ok-text">
-                  Batas wilayah berhasil digambar di peta.
+                  Batas wilayah berhasil digambar dan peta di-zoom ke batas.
                 </p>
-                {selectedQuality && (
+                <dl className="kv-list">
+                  <div>
+                    <dt>Status batas</dt>
+                    <dd>
+                      {selectedQuality?.status ? (
+                        <Badge
+                          tone={
+                            selectedQuality.status === "final" ? "api" : "info"
+                          }
+                        >
+                          {selectedQuality.status}
+                        </Badge>
+                      ) : (
+                        "—"
+                      )}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Rilis</dt>
+                    <dd>{boundaryState.release ?? "—"}</dd>
+                  </div>
+                  {selectedQuality?.source && (
+                    <div>
+                      <dt>Sumber</dt>
+                      <dd>
+                        {selectedQuality.source}
+                        {selectedQuality.sourceDate
+                          ? ` (${selectedQuality.sourceDate})`
+                          : ""}
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+                {boundaryState.disclaimer && (
                   <p className="hint">
-                    Status batas: {selectedQuality.status ?? "—"}
-                    {selectedQuality.source
-                      ? ` · sumber: ${selectedQuality.source}`
-                      : ""}
-                    {selectedQuality.sourceDate
-                      ? ` (${selectedQuality.sourceDate})`
-                      : ""}
+                    <strong>Disclaimer:</strong> {boundaryState.disclaimer}
                   </p>
                 )}
+                {boundaryState.attribution &&
+                  boundaryState.attribution.length > 0 && (
+                    <p className="hint">
+                      <strong>Atribusi:</strong>{" "}
+                      {boundaryState.attribution.join(" · ")}
+                    </p>
+                  )}
               </>
             )}
             {boundaryState.status === "empty" && (
@@ -767,12 +951,176 @@ function App() {
           </section>
         )}
 
+        {selectedRegion && (
+          <section className="card">
+            <h2>Batas anak wilayah (/boundaries)</h2>
+            <p className="hint">
+              Nilai tambah:{" "}
+              <code>
+                /boundaries?parent=…&amp;level=…&amp;page=…&amp;limit=…&amp;detail=full
+              </code>
+              . Parent: <strong>{selectedRegion.name}</strong> (
+              <code>{selectedRegion.code}</code>).
+            </p>
+            {selectedRegion.level >= 4 ? (
+              <p className="hint">
+                Level desa/kelurahan tidak memiliki anak wilayah.
+              </p>
+            ) : (
+              <>
+                <div className="field-grid">
+                  <label className="field">
+                    <span>Level anak</span>
+                    <input
+                      readOnly
+                      value={`${levelLabel(
+                        Math.min(selectedRegion.level + 1, 4) as RegionLevel,
+                      )} (${Math.min(selectedRegion.level + 1, 4)})`}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Per halaman</span>
+                    <select
+                      value={childBoundaries.limit}
+                      disabled={childBoundaries.status === "loading"}
+                      onChange={(event) =>
+                        void loadChildBoundaries(1, Number(event.target.value))
+                      }
+                    >
+                      {[5, 10, 25, 50].map((size) => (
+                        <option key={size} value={size}>
+                          {size}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={childBoundaries.status === "loading"}
+                  onClick={() => void loadChildBoundaries(childPage)}
+                >
+                  {childBoundaries.status === "loading"
+                    ? "Memuat…"
+                    : "Muat batas anak wilayah"}
+                </button>
+                {childBoundaries.status === "loading" && (
+                  <LoadingLine label="Memuat /boundaries…" />
+                )}
+                {childBoundaries.status === "error" && (
+                  <p className="error-text">{childBoundaries.error}</p>
+                )}
+                {childBoundaries.status === "empty" && (
+                  <p className="hint">
+                    Tidak ada polygon anak wilayah pada halaman ini.
+                  </p>
+                )}
+                {(childBoundaries.status === "success" ||
+                  childBoundaries.status === "empty") &&
+                  childPagination && (
+                    <>
+                      <dl className="kv-list">
+                        <div>
+                          <dt>Halaman</dt>
+                          <dd>
+                            {childPage} dari {childTotalPages}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>Total anak</dt>
+                          <dd>{childPagination.total}</dd>
+                        </div>
+                        <div>
+                          <dt>Tanpa polygon</dt>
+                          <dd>{childPagination.without_boundary ?? "—"}</dd>
+                        </div>
+                        <div>
+                          <dt>Rilis</dt>
+                          <dd>{childBoundaries.release ?? "—"}</dd>
+                        </div>
+                      </dl>
+                      <div className="page-row">
+                        <button
+                          type="button"
+                          className="btn btn-small"
+                          disabled={childPage <= 1}
+                          onClick={() =>
+                            void loadChildBoundaries(childPage - 1)
+                          }
+                        >
+                          ← Sebelumnya
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-small"
+                          disabled={childPage >= childTotalPages}
+                          onClick={() =>
+                            void loadChildBoundaries(childPage + 1)
+                          }
+                        >
+                          Berikutnya →
+                        </button>
+                      </div>
+                    </>
+                  )}
+                {childBoundaries.status === "success" && (
+                  <ul className="result-list">
+                    {childBoundaries.features.map((feature) => {
+                      const props = (feature.properties ?? {}) as Record<
+                        string,
+                        unknown
+                      >;
+                      const quality = (props.quality ?? null) as Record<
+                        string,
+                        unknown
+                      > | null;
+                      const boundaryStatus =
+                        quality && typeof quality.boundary_status === "string"
+                          ? quality.boundary_status
+                          : undefined;
+                      return (
+                        <li
+                          key={`${String(props.code ?? "tanpa-kode")}-${String(props.name ?? "")}`}
+                          className="poi-item"
+                        >
+                          <span className="result-name">
+                            {String(props.name ?? "Tanpa nama")}
+                          </span>
+                          <span className="result-meta">
+                            {String(props.code ?? "—")}
+                            {boundaryStatus ? ` · ${boundaryStatus}` : ""}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+                {childBoundaries.disclaimer && (
+                  <p className="hint">
+                    <strong>Disclaimer:</strong> {childBoundaries.disclaimer}
+                  </p>
+                )}
+                {childBoundaries.attribution &&
+                  childBoundaries.attribution.length > 0 && (
+                    <p className="hint">
+                      <strong>Atribusi:</strong>{" "}
+                      {childBoundaries.attribution.join(" · ")}
+                    </p>
+                  )}
+              </>
+            )}
+          </section>
+        )}
+
         <section className="card">
           <h2>Klik peta</h2>
           {!pickedPoint && (
             <p className="hint">
-              Klik titik di peta untuk melihat wilayah (reverse) dan elevasi.
-              Area fixture sandbox ada di sekitar lintang 0–1, bujur 0–2.
+              Klik titik di peta untuk melihat hierarki wilayah dari
+              <code> /locate</code>, status batas, rilis data, atribusi, dan
+              disclaimer. Data sandbox saat ini memakai rilis nyata; klik titik
+              di daratan Indonesia.
             </p>
           )}
           {pickedPoint && (
@@ -789,7 +1137,7 @@ function App() {
                 Uji titik di luar cakupan / laut
               </button>
 
-              <h3>Wilayah (reverse)</h3>
+              <h3>Hierarki wilayah (/locate)</h3>
               {reverseState.status === "loading" && (
                 <LoadingLine label="Mencari wilayah…" />
               )}
@@ -802,59 +1150,108 @@ function App() {
                     <strong>Titik di luar cakupan data / laut.</strong>
                     <p>{reverseState.result.reason}</p>
                     <p className="muted">
-                      Kode API: outside_coverage. Sandbox mengembalikan HTTP
-                      404; kontrak menyebut HTTP 200 dengan data: null dan
-                      meta.alasan.
+                      Kode API: <code>outside_coverage</code>. Titik tidak
+                      berada di dalam rilis data yang dipakai. Coba klik titik
+                      lain di daratan.
                     </p>
+                    {reverseState.result.release && (
+                      <p className="muted">
+                        Rilis: {reverseState.result.release}
+                      </p>
+                    )}
                   </div>
                 )}
               {reverseState.status === "success" && reverseState.result && (
                 <>
                   <dl className="kv-list">
                     <div>
-                      <dt>Provinsi</dt>
+                      <dt>Level tercapai</dt>
                       <dd>
-                        {reverseState.result.provinsi
-                          ? `${reverseState.result.provinsi.nama} (${reverseState.result.provinsi.kode})`
+                        {reverseState.result.matchedLevel !== undefined
+                          ? `${reverseState.result.matchedLevel} (${levelLabel(reverseState.result.matchedLevel)})`
                           : "—"}
                       </dd>
                     </div>
                     <div>
-                      <dt>Kabupaten/Kota</dt>
+                      <dt>Status batas titik</dt>
                       <dd>
-                        {reverseState.result.kabupaten
-                          ? `${reverseState.result.kabupaten.nama} (${reverseState.result.kabupaten.kode})`
-                          : "—"}
+                        {reverseState.result.boundaryStatus ? (
+                          <Badge
+                            tone={
+                              reverseState.result.boundaryStatus === "final"
+                                ? "api"
+                                : "info"
+                            }
+                          >
+                            {reverseState.result.boundaryStatus}
+                          </Badge>
+                        ) : (
+                          "—"
+                        )}
                       </dd>
                     </div>
                     <div>
-                      <dt>Kecamatan</dt>
+                      <dt>Rilis data</dt>
                       <dd>
-                        {reverseState.result.kecamatan
-                          ? `${reverseState.result.kecamatan.nama} (${reverseState.result.kecamatan.kode})`
-                          : "—"}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>Desa/Kelurahan</dt>
-                      <dd>
-                        {reverseState.result.desa
-                          ? `${reverseState.result.desa.nama} (${reverseState.result.desa.kode})`
-                          : "—"}
+                        {reverseState.result.release ??
+                          reverseState.result.versiData ??
+                          "—"}
                       </dd>
                     </div>
                   </dl>
-                  <p className="hint">
-                    {reverseState.result.matchedLevel !== undefined
-                      ? `Level tercapai: ${reverseState.result.matchedLevel}`
-                      : ""}
-                    {reverseState.result.boundaryStatus
-                      ? ` · status batas: ${reverseState.result.boundaryStatus}`
-                      : ""}
-                    {reverseState.result.versiData
-                      ? ` · versi: ${reverseState.result.versiData}`
-                      : ""}
-                  </p>
+
+                  <ol className="hierarchy-list">
+                    {reverseHierarchy.map((item) => {
+                      const boundaryStatus = item.quality?.boundary_status;
+                      return (
+                        <li
+                          key={`${item.level ?? "x"}-${item.kode}`}
+                          className="hierarchy-item"
+                        >
+                          <div className="hierarchy-main">
+                            <span className="hierarchy-level">
+                              {levelLabel(item.level ?? 0)}
+                            </span>
+                            <strong>{item.nama}</strong>
+                            <span className="hierarchy-code">{item.kode}</span>
+                          </div>
+                          <div className="hierarchy-badges">
+                            {item.hasBoundary === true && (
+                              <Badge tone="api">polygon tersedia</Badge>
+                            )}
+                            {item.hasBoundary === false && (
+                              <Badge tone="warn">tanpa polygon</Badge>
+                            )}
+                            {boundaryStatus && (
+                              <Badge
+                                tone={
+                                  boundaryStatus === "final" ? "api" : "info"
+                                }
+                              >
+                                {boundaryStatus}
+                              </Badge>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                  {reverseHierarchy.length === 0 && (
+                    <p className="hint">
+                      API tidak mengembalikan hierarki untuk titik ini.
+                    </p>
+                  )}
+                  {fallbackDisclaimer && (
+                    <p className="hint">
+                      <strong>Disclaimer:</strong> {fallbackDisclaimer}
+                    </p>
+                  )}
+                  {reverseAttribution.length > 0 && (
+                    <p className="hint">
+                      <strong>Atribusi:</strong>{" "}
+                      {reverseAttribution.join(" · ")}
+                    </p>
+                  )}
                 </>
               )}
 
@@ -1009,8 +1406,7 @@ function App() {
                 )}
               </dl>
               <p className="hint">
-                Endpoint: <code>{datasetState.info.sourceEndpoint}</code>{" "}
-                (pengganti <code>/meta/datasets</code> di sandbox).
+                Endpoint: <code>{datasetState.info.sourceEndpoint}</code>
               </p>
               {datasetState.info.disclaimer && (
                 <p className="hint">{datasetState.info.disclaimer}</p>
@@ -1030,6 +1426,7 @@ function App() {
       <main className="map-wrap">
         <MapView
           boundary={boundaryState.feature}
+          childBoundaries={childBoundaries.features}
           pickedPoint={pickedPoint}
           pois={poiState.items}
           attribution={fallbackAttribution}
@@ -1055,9 +1452,19 @@ function App() {
           )}
         </div>
 
-        {fallbackAttribution.length > 0 && (
+        {(fallbackAttribution.length > 0 || fallbackDisclaimer) && (
           <div className="map-attribution">
-            Atribusi data: {fallbackAttribution.join(" · ")}
+            {fallbackAttribution.length > 0 && (
+              <div>
+                <strong>Atribusi data:</strong>{" "}
+                {fallbackAttribution.join(" · ")}
+              </div>
+            )}
+            {fallbackDisclaimer && (
+              <div>
+                <strong>Disclaimer:</strong> {fallbackDisclaimer}
+              </div>
+            )}
           </div>
         )}
       </main>

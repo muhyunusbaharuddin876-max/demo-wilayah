@@ -103,7 +103,10 @@ export function describeApiError(error: unknown): string {
     const wait = error.retryAfterSeconds
       ? `Coba lagi dalam ${error.retryAfterSeconds} detik.`
       : "Tunggu sebentar lalu coba lagi.";
-    return `Batas permintaan tercapai (429). ${wait} Pesan server: ${error.serverMessage}`;
+    const quotaHint = /quota/i.test(error.serverMessage)
+      ? "Kuota pemakaian API habis untuk periode ini. "
+      : "";
+    return `Batas permintaan tercapai (429). ${quotaHint}${wait} Pesan server: ${error.serverMessage}`;
   }
   if (error.code === "outside_coverage") {
     return "Titik berada di luar cakupan data atau di laut (outside_coverage).";

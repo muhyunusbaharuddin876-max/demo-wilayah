@@ -13,7 +13,8 @@ import {
 import "leaflet/dist/leaflet.css";
 import type { BoundaryFeature, Poi } from "../lib/types";
 
-const FIXTURE_CENTER: [number, number] = [0.5, 1];
+const INITIAL_CENTER: [number, number] = [-2.5489, 118.0149];
+const INITIAL_ZOOM = 5;
 const POI_COLORS: Record<string, string> = {
   pendidikan: "#2563eb",
   kesehatan: "#dc2626",
@@ -30,6 +31,7 @@ export interface FlyTarget {
 
 interface MapViewProps {
   boundary: BoundaryFeature | null;
+  childBoundaries?: BoundaryFeature[];
   pickedPoint: { lat: number; lng: number } | null;
   pois: Poi[];
   attribution: string[];
@@ -71,6 +73,28 @@ function FitBounds({ feature }: { feature: BoundaryFeature | null }) {
       // Geometri tidak valid dari API: abaikan saja, status error ditangani panel.
     }
   }, [feature, map]);
+
+  return null;
+}
+
+function FitChildBounds({ features }: { features: BoundaryFeature[] }) {
+  const map = useMap();
+
+  useEffect(() => {
+    if (features.length === 0) return;
+    try {
+      const collection = {
+        type: "FeatureCollection",
+        features,
+      } as unknown as GeoJsonObject;
+      const bounds = L.geoJSON(collection).getBounds();
+      if (bounds.isValid()) {
+        map.fitBounds(bounds, { padding: [24, 24], maxZoom: 10 });
+      }
+    } catch {
+      // Koleksi batas tidak valid: biarkan peta di posisi terakhir.
+    }
+  }, [features, map]);
 
   return null;
 }
@@ -123,8 +147,45 @@ function BoundaryLayer({ feature }: { feature: BoundaryFeature | null }) {
   );
 }
 
+function ChildBoundaryLayer({ features }: { features: BoundaryFeature[] }) {
+  if (features.length === 0) return null;
+  return (
+    <>
+      {features.map((feature) => {
+        const props = (feature.properties ?? {}) as Record<string, unknown>;
+        const quality = (props.quality ?? null) as Record<
+          string,
+          unknown
+        > | null;
+        const status =
+          quality && typeof quality.boundary_status === "string"
+            ? quality.boundary_status
+            : undefined;
+        return (
+          <GeoJSON
+            key={`${String(props.code ?? "tanpa-kode")}-${String(props.name ?? "")}`}
+            data={feature as unknown as GeoJsonObject}
+            pathOptions={{
+              color: "#c2410c",
+              weight: 2,
+              fillColor: "#fb923c",
+              fillOpacity: 0.12,
+            }}
+          >
+            <Tooltip sticky>
+              {String(props.name ?? "Wilayah anak")}
+              {status ? ` · ${status}` : ""}
+            </Tooltip>
+          </GeoJSON>
+        );
+      })}
+    </>
+  );
+}
+
 export function MapView({
   boundary,
+  childBoundaries = [],
   pickedPoint,
   pois,
   attribution,
@@ -133,8 +194,8 @@ export function MapView({
 }: MapViewProps) {
   return (
     <MapContainer
-      center={FIXTURE_CENTER}
-      zoom={7}
+      center={INITIAL_CENTER}
+      zoom={INITIAL_ZOOM}
       minZoom={2}
       maxZoom={18}
       className="map"
@@ -146,9 +207,11 @@ export function MapView({
       />
       <MapClickHandler onPick={onPick} />
       <FitBounds feature={boundary} />
+      <FitChildBounds features={childBoundaries} />
       <FlyTo target={flyTarget} />
       <MapAttribution attribution={attribution} />
       <BoundaryLayer feature={boundary} />
+      <ChildBoundaryLayer features={childBoundaries} />
 
       {pickedPoint && (
         <CircleMarker
