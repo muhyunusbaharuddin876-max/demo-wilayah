@@ -30,10 +30,6 @@ let simulatedFailure: SimulatedFailure | null = null;
 let telemetryListener: ((telemetry: ApiTelemetry) => void) | null = null;
 let errorListener: ((error: ApiError) => void) | null = null;
 
-// Endpoint yang tidak ada di sandbox (404 route) ditandai agar tidak dipanggil berulang.
-let elevationEndpointMissing = false;
-let poiEndpointMissing = false;
-
 export function setSimulatedFailure(mode: SimulatedFailure | null) {
   simulatedFailure = mode;
 }
@@ -831,51 +827,17 @@ function mockElevation(lat: number, lng: number): ElevationResult {
     elevationM: Math.round(rng() * 450),
     unit: "m",
     source: "mock",
-    note: "Endpoint /elevation tidak tersedia di sandbox (HTTP 404). Nilai ini mock deterministik lokal, bukan data elevasi nyata.",
+    note: "Endpoint /elevation tidak termasuk kontrak /openapi.json. Nilai ini mock deterministik lokal, bukan data elevasi nyata.",
   };
 }
 
 export async function fetchElevation(
   lat: number,
   lng: number,
-  signal?: AbortSignal,
+  _signal?: AbortSignal,
 ): Promise<ElevationResult> {
-  if (!elevationEndpointMissing) {
-    try {
-      const { body } = await request("/elevation", { lat, lng }, signal);
-      const data = isRecord(body) ? body.data : undefined;
-      let value: number | undefined;
-      if (typeof data === "number") value = data;
-      else if (isRecord(data)) {
-        value =
-          asNumber(data.elevation_m) ??
-          asNumber(data.elevation) ??
-          asNumber(data.elevationM) ??
-          asNumber(data.meters) ??
-          asNumber(data.value);
-      }
-      if (value !== undefined) {
-        return { elevationM: value, unit: "m", source: "api" };
-      }
-      return {
-        elevationM: 0,
-        unit: "m",
-        source: "mock",
-        note: "Respons /elevation tidak memuat field elevasi yang dikenali; menampilkan nilai mock.",
-      };
-    } catch (error) {
-      if (isAbortError(error)) throw error;
-      if (
-        error instanceof ApiError &&
-        error.status === 404 &&
-        error.code === "http_404"
-      ) {
-        elevationEndpointMissing = true;
-      } else {
-        throw error;
-      }
-    }
-  }
+  // Endpoint /elevation tidak ada di kontrak, jadi jangan memanggil network.
+  // Data mock dibuat langsung di browser agar tidak memicu 404 di console.
   return mockElevation(lat, lng);
 }
 
@@ -972,7 +934,7 @@ function mockPois(
   return {
     items,
     source: "mock",
-    note: "Endpoint /poi/nearby tidak tersedia di sandbox (HTTP 404). Menampilkan POI mock deterministik lokal di sekitar titik.",
+    note: "Endpoint /poi/nearby tidak termasuk kontrak /openapi.json. Menampilkan POI mock deterministik lokal di sekitar titik.",
   };
 }
 
@@ -982,59 +944,10 @@ export async function fetchNearbyPois(
   radius: number,
   kategori: string,
   limit: number,
-  signal?: AbortSignal,
+  _signal?: AbortSignal,
 ): Promise<PoiResult> {
-  if (!poiEndpointMissing) {
-    try {
-      const { body } = await request(
-        "/poi/nearby",
-        {
-          lat,
-          lng,
-          radius,
-          kategori: kategori && kategori !== "semua" ? kategori : undefined,
-          limit,
-        },
-        signal,
-      );
-      const rawData = isRecord(body) ? body.data : undefined;
-      const rawItems = Array.isArray(rawData) ? rawData : [];
-      const items: Poi[] = [];
-      rawItems.forEach((raw, index) => {
-        if (!isRecord(raw)) return;
-        const poiLat = asNumber(raw.lat) ?? asNumber(raw.latitude);
-        const poiLng =
-          asNumber(raw.lng) ?? asNumber(raw.lon) ?? asNumber(raw.longitude);
-        if (poiLat === undefined || poiLng === undefined) return;
-        items.push({
-          id: asString(raw.id) ?? asString(raw.kode) ?? `poi-${index}`,
-          nama: asString(raw.nama) ?? asString(raw.name) ?? "POI tanpa nama",
-          kategori:
-            asString(raw.kategori) ?? asString(raw.category) ?? "lainnya",
-          lat: poiLat,
-          lng: poiLng,
-          jarakM:
-            asNumber(raw.jarak_m) ??
-            asNumber(raw.distance_m) ??
-            asNumber(raw.distance) ??
-            haversineMeters(lat, lng, poiLat, poiLng),
-          source: "api",
-        });
-      });
-      return { items, source: "api" };
-    } catch (error) {
-      if (isAbortError(error)) throw error;
-      if (
-        error instanceof ApiError &&
-        error.status === 404 &&
-        error.code === "http_404"
-      ) {
-        poiEndpointMissing = true;
-      } else {
-        throw error;
-      }
-    }
-  }
+  // Endpoint /poi/nearby tidak ada di kontrak, jadi jangan memanggil network.
+  // Data mock dibuat langsung di browser agar tidak memicu 404 di console.
   return mockPois(lat, lng, radius, kategori, limit);
 }
 
